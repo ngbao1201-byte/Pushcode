@@ -1,0 +1,210 @@
+import cv2
+import mediapipe as mp
+import pygame
+import random
+import sys
+
+# ---------------- CONFIG ----------------
+WIN_WIDTH, WIN_HEIGHT = 800, 600
+PLAYER_SIZE = 50
+OB_SPEED = 6
+SPAWN_MS = 900
+FPS = 60
+# ----------------------------------------
+
+# ---------- Initialize pygame ----------
+pygame.init()
+screen = pygame.display.set_mode((WIN_WIDTH, WIN_HEIGHT))
+pygame.display.set_caption("Finger Dodge")
+clock = pygame.time.Clock()
+
+# ---------- Player ----------
+def make_player(size):
+    s = pygame.Surface((size, size), pygame.SRCALPHA)
+    block = size // 8
+    # body
+    for y in range(2,6):
+        for x in range(2,6):
+            pygame.draw.rect(s, (20, 160, 220), (x*block, y*block, block, block))
+    # head
+    pygame.draw.rect(s, (255, 210, 120), (3*block, 1*block, 2*block, 2*block))
+    # eyes
+    pygame.draw.rect(s, (30,30,30), (3*block + block//3, 1*block + block//2, block//2, block//2))
+    pygame.draw.rect(s, (30,30,30), (4*block + block//4, 1*block + block//2, block//2, block//2))
+    return s
+
+player_img = make_player(PLAYER_SIZE)
+
+# ---------- Obstacle ----------
+def make_obstacle(w,h):
+    s = pygame.Surface((w,h))
+    s.fill((180,60,60))
+    return s
+
+# ---------- Menu ----------
+def menu():
+    selected = 0
+    options = ["START", "QUIT"]
+    font_big = pygame.font.SysFont("Arial", 64, bold=True)
+    font_small = pygame.font.SysFont("Arial", 36, bold=True)
+    while True:
+        for ev in pygame.event.get():
+            if ev.type == pygame.QUIT:
+                pygame.quit(); sys.exit()
+            if ev.type == pygame.KEYDOWN:
+                if ev.key == pygame.K_UP:
+                    selected = (selected-1)%len(options)
+                elif ev.key == pygame.K_DOWN:
+                    selected = (selected+1)%len(options)
+                elif ev.key == pygame.K_RETURN:
+                    return selected
+        screen.fill((12,12,20))
+        title = font_big.render("FINGER DODGE", True, (0,200,255))
+        screen.blit(title, (WIN_WIDTH//2 - title.get_width()//2, 80))
+        for i,opt in enumerate(options):
+            col = (255,255,255) if i==selected else (140,140,140)
+            surf = font_small.render(opt, True, col)
+            screen.blit(surf, (WIN_WIDTH//2 - surf.get_width()//2, 220 + i*70))
+        pygame.display.flip()
+        clock.tick(30)
+
+# ---------- Game Over ----------
+def game_over(score):
+    font_big = pygame.font.SysFont("Arial", 64, bold=True)
+    font_small = pygame.font.SysFont("Arial", 28)
+    while True:
+        for ev in pygame.event.get():
+            if ev.type == pygame.QUIT:
+                pygame.quit(); sys.exit()
+            if ev.type == pygame.KEYDOWN:
+                if ev.key == pygame.K_RETURN:
+                    return True
+                if ev.key == pygame.K_ESCAPE:
+                    pygame.quit(); sys.exit()
+        screen.fill((10,10,10))
+        txt = font_big.render("GAME OVER", True, (255,60,60))
+        screen.blit(txt, (WIN_WIDTH//2 - txt.get_width()//2, 120))
+        scr = font_small.render(f"Score: {score}", True, (255,255,255))
+        screen.blit(scr, (WIN_WIDTH//2 - scr.get_width()//2, 220))
+        inst = font_small.render("Press ENTER to restart, ESC to quit", True, (200,200,200))
+        screen.blit(inst, (WIN_WIDTH//2 - inst.get_width()//2, 300))
+        pygame.display.flip()
+        clock.tick(30)
+
+# ---------- Explosion ----------
+def draw_explosion(x, y):
+    r = 40
+    surf = pygame.Surface((r*2,r*2), pygame.SRCALPHA)
+    pygame.draw.circle(surf, (255,220,180,180), (r,r), r)
+    screen.blit(surf, (x-r, y-r), special_flags=pygame.BLEND_ADD)
+    pygame.display.flip()
+    pygame.time.delay(150)
+
+# ---------- Run Game ----------
+def run_game():
+    # Camera
+    cam = cv2.VideoCapture(0)
+    if not cam.isOpened():
+        cam = cv2.VideoCapture(1)
+    if not cam.isOpened():
+        print("Không mở được camera")
+        input("Nhấn Enter để thoát")
+        pygame.quit(); sys.exit()
+
+    # Mediapipe
+    mp_hands = mp.solutions.hands
+    hands_detector = mp_hands.Hands(max_num_hands=1, min_detection_confidence=0.6)
+
+    player_x, player_y = WIN_WIDTH//2, WIN_HEIGHT-100
+    obstacles = []
+    spawn_ts = pygame.time.get_ticks()
+    score = 0
+    score_ts = pygame.time.get_ticks()
+
+    running = True
+    while running:
+        for ev in pygame.event.get():
+            if ev.type == pygame.QUIT:
+                pygame.quit(); sys.exit()
+
+        # Camera frame
+        ret, frame = cam.read()
+        if not ret:
+            continue
+        frame = cv2.flip(frame,1)
+        rgb = cv2.cvtColor(frame, cv2.COLOR_BGR2RGB)
+
+        # Hand detection
+        res = hands_detector.process(rgb)
+        if res.multi_hand_landmarks:
+            lm = res.multi_hand_landmarks[0].landmark[8]
+            player_x = int(lm.x * WIN_WIDTH)
+            player_y = int(lm.y * WIN_HEIGHT)
+
+        # Difficulty
+        speed = OB_SPEED + score // 10
+        spawn_interval = max(300, SPAWN_MS - score*5)
+
+        # spawn obstacles
+        now = pygame.time.get_ticks()
+        if now - spawn_ts > spawn_interval:
+            w = random.randint(50, 120)
+            h = random.randint(30, 60)
+            obstacles.append([random.randint(0, WIN_WIDTH-w), -h, w, h])
+            spawn_ts = now
+
+        # move obstacles
+        for ob in obstacles:
+            ob[1] += speed
+        obstacles = [o for o in obstacles if o[1] < WIN_HEIGHT+50]
+
+        # score
+        if now - score_ts > 1000:
+            score += 1
+            score_ts = now
+
+        # draw camera background
+        cam_small = cv2.resize(frame, (WIN_WIDTH, WIN_HEIGHT))
+        cam_small = cv2.cvtColor(cam_small, cv2.COLOR_BGR2RGB)
+        cam_surf = pygame.image.frombuffer(cam_small.tobytes(), cam_small.shape[1::-1], "RGB")
+        screen.blit(cam_surf, (0,0))
+
+        # draw obstacles
+        for ox,oy,w,h in obstacles:
+            ob_img = make_obstacle(w,h)
+            screen.blit(ob_img, (ox,oy))
+
+        # draw player
+        screen.blit(player_img, (player_x-PLAYER_SIZE//2, player_y-PLAYER_SIZE//2))
+
+        # draw score & level
+        font = pygame.font.SysFont("Arial",26,bold=True)
+        txt = font.render(f"Score: {score}", True, (240,240,240))
+        screen.blit(txt,(WIN_WIDTH-150,18))
+        level = score//20 + 1
+        lvl_txt = font.render(f"Level: {level}", True, (255,255,0))
+        screen.blit(lvl_txt,(20,18))
+
+        # collision
+        player_rect = pygame.Rect(player_x-PLAYER_SIZE//2, player_y-PLAYER_SIZE//2, PLAYER_SIZE, PLAYER_SIZE)
+        for ox,oy,w,h in obstacles:
+            ob_rect = pygame.Rect(ox,oy,w,h)
+            if player_rect.colliderect(ob_rect):
+                draw_explosion(player_x, player_y)
+                cam.release()
+                return score
+
+        pygame.display.flip()
+        clock.tick(FPS)
+
+# ---------- Main Loop ----------
+def main():
+    while True:
+        sel = menu()
+        if sel == 1:
+            pygame.quit(); sys.exit()
+        score = run_game()
+        game_over(score)
+
+if _name_ == "_main_":
+    main()
